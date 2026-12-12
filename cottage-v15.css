@@ -7,6 +7,7 @@ body,button,input,select,dialog { font-family: var(--body-font); }
 .title,.tab-bar button,.btn.primary,.status,.goal-line strong,.chart-card h2,.reward-cards>div,#memberName,dialog h3,.v7-backup button { font-family: var(--serif); font-weight: 400; }
 .v7-profile-button strong,.countdown,.hint,.ai-details summary,.small-button,.v7-weekday,.v7-date,.member-name,.v7-day-detail { font-family: var(--body-font); }
 .timer { font-family: 'Cottage Hand',cursive; letter-spacing: 1px; font-size: 76px; }
+.timer-fraction { font-size: .42em; }
 .wave { margin-top: 0; }
 .title { letter-spacing: 1px; }
 .hint { font-size: 12px; }

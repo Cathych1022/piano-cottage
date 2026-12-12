@@ -49,7 +49,7 @@
     const scores=detail.match(/钢琴 (\d+)% · 人声 (\d+)%/);
     const status=window.I18n.sourceText($('detectValue'));
     $('compactAI').textContent=/未加载|关闭/.test(status)?'轻触开始，聆听琴声':
-      /下载|正在加载/.test(status)?'正在准备钢琴识别…':
+      /下载|正在加载/.test(status)?'正在准备钢琴识别…':status==='音频已中断'?status:
       scores?'钢琴 '+scores[1]+'% · 人声 '+scores[2]+'%':
       /人声/.test(status)?'听到人声，暂不计时':'正在聆听 · 等待琴声';
   };
