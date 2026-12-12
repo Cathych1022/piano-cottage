@@ -15,7 +15,7 @@ const seed=()=>({version:7,activeId:'pfirst01',profiles:[
 // a browser, microphone or animation frames. Storage is isolated in memory.
 function app(saved=seed(),closeWait=Promise.resolve()){
  const storage=new Map([[key,JSON.stringify(saved)]]),elements=new Map(),events=new Map();
- let full=false,processor,saveCount=0;
+ let full=false,processor,audioContext,saveCount=0,now=10000,resumeError=null;
  const element=id=>{
   if(String(id).startsWith('v7')||['profileName','profileAvatar'].includes(id))return null;
   if(!elements.has(id))elements.set(id,{textContent:'',style:{setProperty(){}},classList:{toggle(){}},
@@ -26,7 +26,8 @@ function app(saved=seed(),closeWait=Promise.resolve()){
  const node=()=>({connect(){},disconnect(){},gain:{value:0}});
  class AudioContext {
   sampleRate=16000;state='running';destination={};
-  async resume(){this.state='running';}async close(){await closeWait;this.state='closed';}
+  constructor(){audioContext=this;}
+  async resume(){if(resumeError)throw resumeError;this.state='running';}async close(){await closeWait;this.state='closed';}
   createMediaStreamSource(){return node();}createGain(){return node();}
   createScriptProcessor(){processor=node();return processor;}
  }
@@ -35,12 +36,21 @@ function app(saved=seed(),closeWait=Promise.resolve()){
  const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){}}]})}};
  const context=vm.createContext({window,document,navigator,Date:TestDate,setTimeout,clearTimeout,URL,
   localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>{if(full)throw Error('QuotaExceeded');storage.set(k,v);saveCount++;}},
-  performance:{now:()=>10000},requestAnimationFrame:()=>1,cancelAnimationFrame(){},categories:[]});
+  performance:{now:()=>now},requestAnimationFrame:()=>1,cancelAnimationFrame(){},categories:[]});
  for(const file of ['v7.js','app.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  vm.runInContext('loadClassifier=async()=>{classifier={classify:()=>[{classifications:[{categories}]}]}}',context);
  return {window,document,events,context,element,saved:()=>JSON.parse(storage.get(key)),saveCount:()=>saveCount,
   full:value=>{full=value;},
-  feed(piano=.9,speech=0){context.categories=[{categoryName:'Piano',score:piano},{categoryName:'Speech',score:speech}];processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(15600).fill(.04)}});}
+  advance(ms){now+=ms;vm.runInContext('uiLoop(performance.now())',context);},
+  interrupt(error){resumeError=error;audioContext.state='interrupted';audioContext.onstatechange();},
+  allowResume(){resumeError=null;},
+  feed(piano=.9,speech=0,blocks=[[15600,.04]]){
+   context.categories=[{categoryName:'Piano',score:piano},{categoryName:'Speech',score:speech}];
+   for(const [length,rms] of blocks){
+    now+=length/16;
+    processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(length).fill(rms)}});
+   }
+  }
  };
 }
 
@@ -87,4 +97,58 @@ test('switching players saves each player independently, including manual additi
  const saved=a.saved();assert.equal(saved.profiles[0].history[day],60975);
  assert.equal(saved.profiles[1].history[day],300975);
  assert.deepEqual(app(saved).saved(),saved);
+});
+
+test('two nearby weak piano windows start and resume counting, including both windows',async()=>{
+ const a=app();await a.element('start').onclick();
+ a.feed(.08);assert.equal(a.saved().profiles[0].history[day],60000);
+ a.feed(.08);assert.equal(a.saved().profiles[0].history[day],61950);
+ assert.equal(a.element('status').textContent,'连续演奏识别中');
+
+ a.feed(0,0,[[15600,0]]);assert.equal(a.element('status').textContent,'正在确认琴声');
+ for(let i=0;i<5;i++){a.feed(0,0,[[15600,0]]);a.advance(0);}
+ assert.equal(a.element('status').textContent,'已暂停');
+ assert.equal(a.saved().profiles[0].history[day],61950);
+ a.feed(.08);assert.equal(a.saved().profiles[0].history[day],61950);
+ a.feed(.08);assert.equal(a.saved().profiles[0].history[day],63900);
+});
+
+test('speech and silence break weak piano confirmation and are not counted',async()=>{
+ const a=app();await a.element('start').onclick();
+ a.feed(.08);a.feed(.2,.31);a.feed(.08);a.feed(.08,0,[[15600,0]]);a.feed(.08);
+ assert.equal(a.saved().profiles[0].history[day],60000);
+ a.feed(.08);assert.equal(a.saved().profiles[0].history[day],61950);
+});
+
+test('the first confirmed window is visible and a quiet final callback does not veto a full piano window',async()=>{
+ const a=app();await a.element('start').onclick();
+ a.feed();assert.equal(a.element('timerSeconds').textContent,'00:00:00');
+ assert.equal(a.element('timerFraction').textContent,'.9');
+ a.feed(.06,0,[[12288,.04],[4096,0]]);
+ assert.equal(a.saved().profiles[0].history[day],61950);
+ assert.equal(a.element('timerSeconds').textContent,'00:00:01');
+});
+
+test('a failed return from an audio interruption shows a retry hint and recovered input clears it',async()=>{
+ const a=app();await a.element('start').onclick();a.feed();
+ a.document.hidden=true;a.events.get('visibilitychange')();
+ a.interrupt(Error('resume blocked'));
+ a.document.hidden=false;a.events.get('visibilitychange')();await Promise.resolve();
+ assert.equal(a.element('detectValue').textContent,'音频已中断');
+ assert.match(a.element('message').textContent,/停止监听后重新开始/);
+ a.feed();assert.equal(a.saved().profiles[0].history[day],60975);
+
+ a.allowResume();a.events.get('pageshow')();
+ assert.equal(a.element('detectValue').textContent,'音频已中断');
+ a.feed();assert.equal(a.element('message').textContent,'');
+ assert.equal(a.saved().profiles[0].history[day],61950);
+});
+
+test('missing microphone callbacks expose the interruption even if the context is still running',async()=>{
+ const a=app();await a.element('start').onclick();a.feed();
+ a.advance(3000);
+ assert.equal(a.element('detectValue').textContent,'音频已中断');
+ await a.element('start').onclick();await a.element('start').onclick();a.feed();
+ assert.equal(a.element('message').textContent,'');
+ assert.equal(a.saved().profiles[0].history[day],61950);
 });
