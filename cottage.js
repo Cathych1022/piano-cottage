@@ -104,9 +104,11 @@
   calendar.append(monthNav,$('v7calendar'),dayActions);
   $('v7export').innerHTML=icon('upload')+'导出备份';$('v7importButton').innerHTML=icon('restore')+'恢复备份';
   const backup=board.querySelector('.v7-backup');
-  const help=el('p','backup-note','练琴记录保存在此设备，备份让回忆安心留存。');
-  calendar.append(backup);
-  const mineFooter=footer();mineFooter.classList.add('mine-footer');mineFooter.removeAttribute('aria-hidden');mineFooter.append(help);
+  const detailsButton=$('weeklyBackups');
+  detailsButton.prepend(el('span','backup-clock',icon('clock')));
+  detailsButton.append(el('span','backup-arrow',icon('chevron')));
+  calendar.append(backup,detailsButton);
+  const mineFooter=footer();mineFooter.classList.add('mine-footer');
   pages.mine.append(family,calendar,mineFooter);
   root.append($('v7notice'));
   const originalSummary=root.querySelector('.summary');originalSummary.hidden=true;root.append(originalSummary);

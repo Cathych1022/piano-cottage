@@ -3,6 +3,7 @@
    Never uploads recordings or practice data. Legacy v6 storage is read-only. */
 (function(){
 const KEY='piano-cottage-v7-data';
+const EXPORT_KEY='piano-cottage-last-export';
 const LEGACY='storybook-piano-practice-v1';
 const AVATARS=['🐱','👧','👦','🐻','🐰','🦊','🦄','🎹','🌸','⭐','🐼','🐶'];
 const $=id=>document.getElementById(id);
@@ -72,7 +73,7 @@ try{load()}catch{
   state={version:7,activeId:p.id,profiles:[p]};
  }
 }
-let storageWarningShown=false;
+let storageWarningShown=false,waitingForPractice=false;
 // Apply only local edits to the latest snapshot. Practice history is additive.
 // Replacing an entire history is reserved for an explicitly confirmed import.
 function mergeChanges(remote,before){
@@ -113,6 +114,7 @@ function adopt(remote){
  state={...remote,activeId:active.id};
 }
 function persist(replace=false){
+ let saved=false;
  try{
   if(readBlocked&&!replace)throw Error(readWarning);
   const raw=localStorage.getItem(KEY),local=JSON.stringify(state);
@@ -123,7 +125,7 @@ function persist(replace=false){
    merged=mergeChanges(validated(JSON.parse(raw)),JSON.parse(base));
   }
   const next=merged?JSON.stringify(merged):local;
-  if(dirty)localStorage.setItem(KEY,next);
+  if(dirty){localStorage.setItem(KEY,next);saved=true}
   if(merged)adopt(merged);
   lastRaw=dirty?next:raw;
   base=merged?JSON.stringify(state):local;
@@ -135,11 +137,14 @@ function persist(replace=false){
   }
   return false;
  }
+ if(saved&&waitingForPractice)checkBackups();
  return true;
 }
 window.addEventListener?.('storage',e=>{
+ if(e.key===EXPORT_KEY&&$('lastExport'))showExportTime(e.newValue);
  if(e.key===KEY&&!readBlocked&&JSON.stringify(state)===base&&persist()){
   refresh();window.PianoSession?.refreshStats?.();
+  if(waitingForPractice)checkBackups();
  }
 });
 function current(){return state.profiles.find(p=>p.id===state.activeId)||state.profiles[0]}
@@ -207,6 +212,81 @@ function removeProfile(profileId){
  selectedDay='';weekOffset=0;monthOffset=0;refresh();return true;
 }
 function restore(json){const next=validated(json),previous=state;state=next;if(!persist(true)){state=previous;throw Error('保存失败，存储空间不足，请先导出备份')}selectedDay='';weekOffset=0;monthOffset=0;refresh();}
+async function confirmRestore(data,message){
+ validated(data);
+ if(!window.I18n.confirm(message))return;
+ await window.PianoSession.stopListening();
+ restore(data);
+ await window.PianoSession.refreshProfile();
+ $('backupDialog').close();
+ notify('备份恢复成功！');
+ checkBackups();
+}
+function timestamp(date){
+ return dateKey(date)+' '+[date.getHours(),date.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
+}
+function showExportTime(value){
+ const date=new Date(value);
+ $('lastExport').textContent=value&&Number.isFinite(date.getTime())?'上次导出 '+timestamp(date):'暂无导出记录';
+}
+function backupSource(){
+ // Read the most recently committed snapshot, including changes in other tabs.
+ // Never create backups from a failed read or the empty first-launch profile.
+ if(readBlocked)return null;
+ const data=validated(JSON.parse(localStorage.getItem(KEY)));
+ const hasPractice=data.profiles.some(p=>Object.values(p.history).some(ms=>ms>0));
+ waitingForPractice=!hasPractice;
+ return hasPractice?data:null;
+}
+function renderBackups(rows){
+ const list=$('backupList');
+ list.replaceChildren();
+ for(const meta of rows){
+  const when=timestamp(new Date(meta.created));
+  const row=el('div','backup-item');
+  const time=el('time','',when);
+  time.dateTime=new Date(meta.created).toISOString();
+  const button=el('button','','恢复');
+  button.type='button';
+  button.setAttribute('aria-label','恢复 '+when);
+  button.onclick=async()=>{
+   button.disabled=true;
+   try{
+    const data=await window.WeeklyBackups.read(meta,new Date());
+    if(!data)throw Error('备份已过期或不存在');
+    await confirmRestore(data,'恢复 '+when+' 的备份将覆盖本机所有用户和练琴记录。确定继续吗？');
+   }catch(e){$('backupStatus').textContent='恢复失败：'+e.message}
+   finally{button.disabled=false}
+  };
+  row.append(time,button);
+  list.append(row);
+ }
+ $('backupStatus').textContent=rows.length?'':'暂无本机备份';
+}
+let checking=false,recheck=false,midnightTimer;
+async function checkBackups(){
+ if(!$('backupDialog'))return;
+ if(checking){recheck=true;return}
+ checking=true;
+ const now=new Date(),tomorrow=shift(now,1);
+ tomorrow.setHours(0,0,1,0);
+ clearTimeout(midnightTimer);
+ midnightTimer=setTimeout(checkBackups,tomorrow-now);
+ waitingForPractice=false;
+ const week=dateKey(monday(now));
+ try{
+  renderBackups(await window.WeeklyBackups.maintain(now,week,backupSource));
+  $('weeklyLabel').textContent='每周备份';
+ }catch{
+  // Even if storage is full, a read-only transaction can list prior copies.
+  try{renderBackups(await window.WeeklyBackups.list(now))}catch{$('backupList').replaceChildren()}
+  $('weeklyLabel').textContent='备份异常';
+  $('backupStatus').textContent='本机自动备份暂不可用，请手动导出备份。';
+ }finally{
+  checking=false;
+  if(recheck){recheck=false;checkBackups()}
+ }
+}
 function startOfWeek(offset){return shift(monday(new Date()),offset*7)}
 function weekTotal(p,start){let total=0;for(let i=0;i<7;i++)total+=p.history[dateKey(shift(start,i))]||0;return total}
 function practiced(p,key){return (p.history[key]||0)>0}
@@ -294,7 +374,8 @@ function initUI(){
  '<div class="v7-section-title">🗓️ 练琴日历</div><div class="v7-row v7-week-nav"><button id="v7monthBack" type="button">‹ 上一月</button><strong id="v7monthTitle"></strong><button id="v7monthForward" type="button">下一月 ›</button></div>'+
  '<div class="v7-calendar" id="v7calendar"></div><div class="v7-day-detail" id="v7dayDetail">点击日历日期，查看当日练琴时间</div><button id="v7manualButton" type="button" aria-label="手动补记">＋ 补记</button>'+
  '<div class="v7-section-title">💾 资料与备份</div><p class="v7-help">每个用户的练琴历史独立保存在这台设备中。导出备份可在换手机前保存记录。</p>'+
- '<div class="v7-backup"><button id="v7export" type="button">⬇ 导出 JSON 备份</button><button id="v7importButton" type="button">⬆ 恢复备份</button><input type="file" id="v7importFile" accept=".json,application/json" hidden></div>'+
+ '<div class="v7-backup"><button id="v7export" type="button">⬇ 导出 JSON 备份</button><button id="v7importButton" type="button" aria-haspopup="dialog">⬆ 恢复备份</button></div>'+
+ '<button type="button" id="weeklyBackups" aria-haspopup="dialog"><span id="lastExport"></span><span id="weeklyLabel">每周备份</span></button>'+
  '<div id="v7notice" class="v7-notice" hidden></div>';
  summary.insertAdjacentElement('afterend',panel);
  const dialog=document.createElement('dialog');dialog.className='v7-dialog';dialog.id='v7dialog';
@@ -383,7 +464,7 @@ function initUI(){
  $('v7cancelProfile').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{photoRequest++;});
  $('v7saveProfile').onclick=()=>saveProfileDraft();
  $('v7addProfile').onclick=async()=>{try{const name=safeName($('v7name').value);if(!name)throw Error('请输入新用户名');await window.PianoSession.stopListening();const x=addProfile(name,selectedAvatar,selectedPhoto);await window.PianoSession.refreshProfile();paintProfiles();notify('已创建用户：'+x.name)}catch(e){$('v7photoStatus').textContent=e.message}};
- $('v7deleteProfile').onclick=async()=>{if(state.profiles.length===1){notify('至少保留一个用户');return}const p=current();if(!window.I18n.confirm('永久删除「'+p.name+'」及其全部练琴记录？建议先导出备份。'))return;await window.PianoSession.stopListening();if(!removeProfile(p.id))return;await window.PianoSession.refreshProfile();paintProfiles();notify('用户已删除')};
+ $('v7deleteProfile').onclick=async()=>{if(state.profiles.length===1){notify('至少保留一个用户');return}const p=current();if(!window.I18n.confirm('删除「'+p.name+'」及其练琴记录？已有每周备份中的副本会保留至到期。'))return;await window.PianoSession.stopListening();if(!removeProfile(p.id))return;await window.PianoSession.refreshProfile();paintProfiles();notify('用户已删除')};
  $('v7goalButton').onclick=()=>{$('v7dailyInput').value=current().dailyGoal;$('v7weeklyInput').value=current().weeklyGoal;goals.showModal()};
  $('v7closeGoal').onclick=()=>goals.close();
  $('v7saveGoal').onclick=()=>{const daily=Number($('v7dailyInput').value),weekly=Number($('v7weeklyInput').value);if(!Number.isInteger(daily)||daily<1||daily>360||!Number.isInteger(weekly)||weekly<1||weekly>3000){notify('每日目标需为 1–360 分钟，每周目标需为 1–3000 分钟');return}try{updateProfile(current().id,{dailyGoal:daily,weeklyGoal:weekly});goals.close();notify('目标已保存')}catch(e){notify(e.message)}};
@@ -391,29 +472,44 @@ function initUI(){
  $('v7weekForward').onclick=()=>{weekOffset=Math.min(0,weekOffset+1);render()};
  $('v7monthBack').onclick=()=>{monthOffset=Math.max(-120,monthOffset-1);selectedDay='';render()};
  $('v7monthForward').onclick=()=>{monthOffset=Math.min(0,monthOffset+1);selectedDay='';render()};
+ refresh();
+}
+function initBackups(){
+ try{showExportTime(localStorage.getItem(EXPORT_KEY))}catch{showExportTime(null)}
  $('v7export').onclick=()=>{
   try{
    if(!readBlocked)persist();
    // Preserve a readable but damaged payload for recovery, never export a blank placeholder.
-   const data=readBlocked?localStorage.getItem(KEY)??localStorage.getItem(LEGACY):JSON.stringify({...state,exportedAt:new Date().toISOString()},null,2);
+   const exportedAt=new Date().toISOString();
+   const data=readBlocked?localStorage.getItem(KEY)??localStorage.getItem(LEGACY):JSON.stringify({...state,exportedAt},null,2);
    if(!data)throw Error(readWarning);
    const blob=new Blob([data],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
    a.href=url;a.download=(readBlocked?'piano-cottage-recovery-':'piano-cottage-backup-')+dateKey(new Date())+'.json';
    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+   if(!readBlocked){
+    showExportTime(exportedAt);
+    try{localStorage.setItem(EXPORT_KEY,exportedAt)}catch{notify('备份已生成，但无法保存导出时间');return}
+   }
    notify(readBlocked?'已导出原始数据，请修复后再恢复。':'备份已生成，请将 JSON 文件保存到 iPhone 文件 App 或云盘。');
   }catch(e){notify('备份失败：'+e.message)}
  };
- $('v7importButton').onclick=()=>$('v7importFile').click();
+ $('v7importButton').onclick=$('weeklyBackups').onclick=()=>{
+  $('backupDialog').showModal();
+  checkBackups();
+ };
+ $('closeBackups').onclick=()=>$('backupDialog').close();
+ $('restoreFile').onclick=()=>$('v7importFile').click();
  $('v7importFile').onchange=async e=>{
   const file=e.target.files?.[0];if(!file)return;
   try{
    if(file.size>8*1024*1024)throw Error('备份文件超过 8MB');
-   const contents=await file.text(),parsed=JSON.parse(contents);validated(parsed);
-   if(!window.I18n.confirm('恢复备份会覆盖本机 v7 的全部用户和练琴记录。确定继续吗？'))return;
-   await window.PianoSession.stopListening();restore(parsed);await window.PianoSession.refreshProfile();notify('备份恢复成功！');
-  }catch(err){notify('恢复失败：'+err.message)}finally{e.target.value=''}
+   await confirmRestore(JSON.parse(await file.text()),'恢复备份会覆盖本机的全部用户和练琴记录。确定继续吗？');
+  }catch(err){$('backupStatus').textContent='恢复失败：'+err.message}finally{e.target.value=''}
  };
- refresh();
+ if(!window.WeeklyBackups){$('weeklyLabel').textContent='备份异常';return}
+ checkBackups();
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkBackups()});
+ window.addEventListener('pageshow',e=>{if(e.persisted)checkBackups()});
 }
 const api={current,save:()=>persist(),refresh,restore,changeActive,addProfile,updateProfile,removeProfile,addManualTime,initUI,creditPractice,
  profiles:()=>state.profiles.slice(),
@@ -422,4 +518,5 @@ const api={current,save:()=>persist(),refresh,restore,changeActive,addProfile,up
 window.P7=api;
 initUI();
 persist();
+if($('backupDialog')&&$('v7export'))initBackups();
 })();

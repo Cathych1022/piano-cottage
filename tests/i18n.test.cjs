@@ -34,9 +34,17 @@ test('profile names are preserved inside messages and confirmations',()=>{
   const {t,confirm,confirmations}=locale('en');
   assert.equal(t('已切换至 钢琴小屋，点击开始监听'),'Switched to 钢琴小屋 · tap Start to listen');
   assert.equal(t('切换到小猫'),'Switch to 小猫');
-  confirm('永久删除「Elly 小猫」及其全部练琴记录？建议先导出备份。');
+  confirm('删除「Elly 小猫」及其练琴记录？已有每周备份中的副本会保留至到期。');
   assert.match(confirmations[0],/“Elly 小猫”/);
-  assert.match(confirmations[0],/^Permanently delete/);
+  assert.match(confirmations[0],/^Delete .*weekly backups/);
+});
+test('weekly backup history and file exports have distinct localized labels',()=>{
+  const {t}=locale('en');
+  assert.equal(t('上次导出 2026-11-02 14:35'),'Last export 2026-11-02 14:35');
+  assert.equal(t('每周备份'),'Weekly backups');
+  assert.equal(t('暂无导出记录'),'No exports yet');
+  assert.equal(t('恢复 2026-11-02 14:35'),'Restore 2026-11-02 14:35');
+  assert.match(t('恢复 2026-11-02 14:35 的备份将覆盖本机所有用户和练琴记录。确定继续吗？'),/2026-11-02 14:35.*replaces all players/);
 });
 test('all five required avatar choices have distinct accessible names',()=>{
   const {t}=locale('en');

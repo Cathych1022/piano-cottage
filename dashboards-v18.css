@@ -126,7 +126,26 @@ html:lang(en) #v7manualButton { font-size:15px; }
 .v7-profile-footer { display:flex; gap:9px; margin-top:13px; }
 .v7-profile-footer button { flex:1; min-height:44px; }
 .v7-profile-footer #v7closeProfile { width:auto; margin:0; background:#e4ebcc; border-color:#91a765; }
-.mine-footer .backup-note { margin:0; padding:1px 21px 0; font-size:10px; color:#806241; }
+#weeklyBackups {
+  display:flex; align-items:center; gap:5px; padding:3px 6px 0; margin-top:4px;
+  width:100%; min-height:28px; background:none; border:none; border-radius:12px;
+  color:#785b3a; font:13px/1.25 var(--body-font); cursor:pointer;
+}
+#weeklyBackups .icon { width:14px; height:14px; display:block; }
+#weeklyLabel { color:#526a35; margin-left:auto; }
+.backup-arrow { color:#526a35; }
+html:lang(en) #weeklyBackups { font-size:15px; }
+#backupDialog { padding:18px 20px; }
+.backup-heading,.backup-item { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.backup-heading h3 { font:24px var(--serif); margin:0; }
+.backup-heading #closeBackups { padding:0; width:38px; height:38px; font:24px/1 var(--body-font); border-radius:50%; }
+#backupDialog .v7-help,#backupStatus { font:14px/1.5 var(--body-font); color:#745638; margin:9px 0; }
+#backupStatus:empty { display:none; }
+.backup-list { margin:10px 0; }
+.backup-item { margin:6px 0; border:1px solid #e7cc97; border-radius:18px; background:#fff7e3; padding:4px 5px 4px 12px; }
+.backup-item time { font:17px/1.25 'Cottage Hand',var(--body-font); font-variant-numeric:tabular-nums; }
+#backupDialog .backup-item button { min-height:40px; padding:6px 13px; background:#eaf0d5; color:#506334; border-color:#aab680; }
+#backupDialog #restoreFile { width:100%; min-height:44px; margin-top:5px; }
 html:lang(en) :is(.weekly,.mine) .goal-line strong { font-size:21px; }
 html:lang(en) .goal-line>span { font-size:18px; }
 html:lang(en) .calendar-card .v7-week-nav strong { font-size:24px; }
@@ -134,7 +153,6 @@ html:lang(en) .v7-day-detail { font-size:15px; }
 html:lang(en) .family-heading .small-button { font-size:16px; }
 html:lang(en) .reward-cards>div { font-size:21px; }
 html:lang(en) .weekly-footer .v7-reward-note { font-size:13px; }
-html:lang(en) .mine-footer .backup-note { font-size:12px; }
 @media (max-width:699px), (max-height:500px) {
   .app:is([data-page=weekly],[data-page=mine]) { --side:12px; }
   .weekly,.mine { gap:7px; }
@@ -189,7 +207,7 @@ html:lang(en) .mine-footer .backup-note { font-size:12px; }
   .calendar-card { padding-block:6px; }
   .v7-calendar { gap:1px; }
   .v7-date { height:clamp(25px,calc(6cqh - 4px),32px); }
-  .weekly-footer .v7-reward-note,.mine-footer .backup-note {
+  .weekly-footer .v7-reward-note {
     width:fit-content; max-width:98%; margin:auto; padding:1px 6px;
     background:#faeac9cd; border-radius:12px;
   }
@@ -233,11 +251,10 @@ html:lang(en) .mine-footer .backup-note { font-size:12px; }
   .calendar-card .v7-backup { gap:4px; }
   html:lang(en) #v7manualButton,html:lang(en) .v7-day-detail { font-size:13px; }
   #v7manualButton { padding-inline:6px; }
-  .weekly-footer .v7-reward-note,.mine-footer .backup-note { display:none; }
+  .weekly-footer .v7-reward-note { display:none; }
 }
 @container journal (max-height:590px) {
   .mine .garden-footer.mine-footer { background-size:100% min(33.34vw,129%); }
-  .mine-footer .backup-note { display:none; }
   .mine .family-heading .portrait.large { width:43px; height:43px; }
   .mine .family-info small { margin-top:0; line-height:16px; }
   .mine .family-info small:before { font-size:14px; }
@@ -247,4 +264,15 @@ html:lang(en) .mine-footer .backup-note { font-size:12px; }
   .calendar-card .v7-week-nav strong,html:lang(en) .calendar-card .v7-week-nav strong { font-size:19px; }
   .mine .v7-weekday { line-height:18px; }
   .mine .v7-date { height:clamp(24px,calc(5cqh - 1px),29px); }
+  #weeklyBackups { margin-top:1px; min-height:24px; padding-block:1px; }
+}
+@container journal (max-width:355px) {
+  #weeklyBackups { font-size:12px; padding-inline:10px; gap:3px; }
+  html:lang(en) #weeklyBackups { font-size:13px; }
+  .backup-clock { display:none; }
+}
+@container journal (max-height:475px) {
+  .mine .garden-footer.mine-footer { min-height:28px; }
+  .mine .calendar-card .v7-backup { margin-top:2px; }
+  .mine .v7-calendar { row-gap:0; }
 }
