@@ -44,8 +44,8 @@ function app(saved=seed(),closeWait=Promise.resolve()){
   advance(ms){now+=ms;vm.runInContext('uiLoop(performance.now())',context);},
   interrupt(error){resumeError=error;audioContext.state='interrupted';audioContext.onstatechange();},
   allowResume(){resumeError=null;},
-  feed(piano=.9,speech=0,blocks=[[15600,.04]]){
-   context.categories=[{categoryName:'Piano',score:piano},{categoryName:'Speech',score:speech}];
+  feed(piano=.9,speech=0,blocks=[[15600,.04]],extra=[]){
+   context.categories=[{categoryName:'Piano',score:piano},{categoryName:'Speech',score:speech},...extra];
    for(const [length,rms] of blocks){
     now+=length/16;
     processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(length).fill(rms)}});
@@ -151,4 +151,70 @@ test('missing microphone callbacks expose the interruption even if the context i
  await a.element('start').onclick();await a.element('start').onclick();a.feed();
  assert.equal(a.element('message').textContent,'');
  assert.equal(a.saved().profiles[0].history[day],61950);
+});
+
+test('quiet input is leveled for classification without boosting the displayed mic level or counting noise',async()=>{
+ const a=app();await a.element('start').onclick();
+ // Only a window reaching a usable level can be recognized by this model.
+ vm.runInContext(`classifier.classify=block=>[{classifications:[{categories:[
+  {categoryName:'Piano',score:audioRms(block)>.01?.35:0}
+ ]}]}]`,a.context);
+ a.feed(0,0,[[15600,.002]]);
+ assert.equal(a.saved().profiles[0].history[day],60975);
+ assert.equal(a.element('micValue').textContent,'3%');
+ a.feed(0,0,[[15600,.0001]]);a.feed(0,0,[[15600,0]]);
+ assert.equal(a.saved().profiles[0].history[day],60975);
+});
+
+test('a sharp attack cannot clip when leveling a quiet window',async()=>{
+ const a=app();await a.element('start').onclick();
+ const peak=vm.runInContext(`(()=>{
+  let max=0;
+  classifier.classify=block=>{max=Math.max(...block);return []};
+  const pcm=new Float32Array(15600).fill(.001);pcm[10]=.85;
+  onAudio({inputBuffer:{getChannelData:()=>pcm}});
+  return max;
+ })()`,a.context);
+ assert.ok(peak>=.85&&peak<=1);
+ assert.equal(a.saved().profiles[0].history[day],60000);
+});
+
+const keyboardMusic=[{categoryName:'Keyboard (musical)',score:.059},{categoryName:'Music',score:.8}];
+test('two quiet notes with keyboard evidence confirm the opening once, including the first note',async()=>{
+ const a=app();await a.element('start').onclick();
+ const soft=()=>a.feed(.043,.008,[[15600,.0008]],keyboardMusic);
+ soft();
+ assert.equal(a.element('status').textContent,'正在确认琴声');
+ assert.equal(a.saved().profiles[0].history[day],60000);
+ soft();assert.equal(a.saved().profiles[0].history[day],61950);
+ soft();assert.equal(a.saved().profiles[0].history[day],62925);
+ assert.equal(a.element('status').textContent,'连续演奏识别中');
+});
+
+test('music or volume alone, speech, silence and isolated weak notes do not start practice',async()=>{
+ const a=app();await a.element('start').onclick();
+ for(let i=0;i<3;i++){
+  a.feed(.043,0,[[15600,.03]],[{categoryName:'Music',score:.99}]);
+  a.feed(0,0,[[15600,.03]],keyboardMusic);
+  a.feed(.043,.4,[[15600,.002]],keyboardMusic);
+ }
+ a.feed(.043,0,[[15600,.002]],keyboardMusic);
+ for(let i=0;i<3;i++)a.feed(.9,0,[[15600,.00001]],keyboardMusic);
+ assert.equal(a.saved().profiles[0].history[day],60000);
+ assert.match(a.element('hint').textContent,/靠近钢琴/);
+ a.feed(.15);assert.equal(a.saved().profiles[0].history[day],60975);
+ assert.doesNotMatch(a.element('hint').textContent,/靠近钢琴/);
+});
+
+test('the extra weak-start path respects strict mode and cannot carry across Stop or a player switch',async()=>{
+ const a=app();await a.element('start').onclick();
+ const soft=()=>a.feed(.065,0,[[15600,.001]],keyboardMusic);
+ a.element('sensitivity').oninput({target:{value:'2'}});
+ soft();soft();assert.equal(a.saved().profiles[0].history[day],60000);
+ a.element('sensitivity').oninput({target:{value:'3'}});
+ soft();await a.element('start').onclick();await a.element('start').onclick();
+ soft();assert.equal(a.saved().profiles[0].history[day],60000);
+ await a.window.PianoSession.switchTo('psecond1');await a.element('start').onclick();
+ soft();assert.deepEqual(a.saved().profiles[1].history,{});
+ a.feed(.4);assert.equal(a.saved().profiles[1].history[day],1950);
 });

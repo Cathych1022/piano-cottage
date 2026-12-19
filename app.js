@@ -3,6 +3,11 @@
 const $ = id => document.getElementById(id);
 const FIVE_SECONDS = 5000;
 const AUDIO_INPUT_TIMEOUT = 3000;
+// Level quiet input for YAMNet only. Keep the meter and silence check on
+// the original samples, and never boost near-silence or clip a sharp attack.
+const MIN_PIANO_RMS = .00035;
+const MODEL_TARGET_RMS = .015;
+const MAX_INPUT_GAIN = 24;
 let windowSamples = 15600; // adjust to actual iPhone AudioContext sample rate
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
 const LIBS = [
@@ -14,7 +19,7 @@ let ctx=null, stream=null, source=null, node=null, silentGain=null, classifier=n
 let listening=false, active=false, initializing=false, generation=0, raf=0;
 let lastPiano=0, lastWindowAccepted=false, accumulated=0, lastSave=0, lastUI=0;
 let lastAudioInput=0, audioInterrupted=false;
-let samples=[], sampleCount=0, pendingPiano=null, sensitivity=3;
+let samples=[], sampleCount=0, pendingPiano=null, sensitivity=3, quietWindows=0;
 let history=window.P7.current().history;
 let wakeLockWarningShown=false;
 function renderWakeLockStatus({status,wanted}){
@@ -59,17 +64,28 @@ function audioRms(input){
   for(const sample of input)power+=sample*sample;
   return Math.sqrt(power/input.length);
 }
-function clearAudioWindow(){samples=[];sampleCount=0;pendingPiano=null;}
+function levelPianoInput(block,rms){
+  if(rms<MIN_PIANO_RMS||rms>=MODEL_TARGET_RMS)return;
+  let peak=0;
+  for(const sample of block)peak=Math.max(peak,Math.abs(sample));
+  const gain=Math.min(MAX_INPUT_GAIN,MODEL_TARGET_RMS/rms,.98/peak);
+  // This window is a private copy, separate from the microphone callback.
+  if(gain>1)for(let i=0;i<block.length;i++)block[i]*=gain;
+}
+function clearAudioWindow(){samples=[];sampleCount=0;pendingPiano=null;quietWindows=0;}
 function addPractice(key,duration){
   accumulated+=duration;
   history[key]=(history[key]||0)+duration;
 }
 function inspectAudio(block){
   if(!listening||!classifier)return;
+  const energy=audioRms(block);
+  levelPianoInput(block,energy);
   let results;
   try{results=classifier.classify(block,ctx.sampleRate)}catch(e){fail('AI 音频分类失败：'+(e.message||e));return}
   const cats=(Array.isArray(results)?results:[results]).flatMap(r=>(r?.classifications||[]).flatMap(c=>c.categories||[]));
   const piano=labelScore(cats,'piano');
+  const keyboard=labelScore(cats,'keyboard (musical)');
   const speech=Math.max(labelScore(cats,'speech'),labelScore(cats,'conversation'),labelScore(cats,'narration'));
   const genericMusic=labelScore(cats,'music');
   const best=[...cats].sort((a,b)=>(b.score||0)-(a.score||0))[0];
@@ -77,17 +93,21 @@ function inspectAudio(block){
   const threshold=[.25,.18,.12,.085,.055][sensitivity-1];
   const now=performance.now();
   const duration=block.length/ctx.sampleRate*1000;
-  const energy=audioRms(block);
   const speechDominant=speech>=.28 && speech>piano*1.4;
-  const strongPiano=energy>0 && piano>=threshold && piano>=speech*.85 && !speechDominant;
+  const audible=energy>=MIN_PIANO_RMS;
+  const strongPiano=audible && piano>=threshold && piano>=speech*.85 && !speechDominant;
   const inPianoRun=active && now-lastPiano<FIVE_SECONDS;
-  const softPiano=inPianoRun && energy>.003 && piano>=Math.max(.018,threshold*.35)
+  const sustainThreshold=Math.max(.018,threshold*.35);
+  const softPiano=inPianoRun && audible && piano>=sustainThreshold
       && piano>=speech*.65 && !speechDominant;
-  // Two adjacent windows with weaker Piano scores can start or resume a session.
-  // The first window counts only after the second confirms it.
-  const weakStart=!inPianoRun && energy>.003 && piano>=Math.max(.035,threshold*.6)
-      && piano>speech && !speechDominant;
-  const confirmedPair=weakStart && pendingPiano && now-pendingPiano.at<=duration*2;
+  // For a soft opening, accept sustain-level piano evidence only with musical
+  // keyboard support and little speech. No single weak window starts the timer.
+  const supportedPiano=sensitivity>=3 && piano>=Math.max(.035,sustainThreshold)
+      && keyboard>=.035 && genericMusic>=.5 && speech<piano*.5;
+  const weakStart=!inPianoRun && audible && piano>speech && !speechDominant
+      && (piano>=Math.max(.035,threshold*.6)||supportedPiano);
+  const confirmedPair=(weakStart||strongPiano) && pendingPiano && now-pendingPiano.at<=duration*2;
+  quietWindows=audible?0:quietWindows+1;
   lastWindowAccepted=Boolean(strongPiano || softPiano || confirmedPair);
   if(lastWindowAccepted){
     if(confirmedPair)addPractice(pendingPiano.key,pendingPiano.duration);
@@ -101,6 +121,9 @@ function inspectAudio(block){
   }else{
     pendingPiano=weakStart?{key:dayKey(),duration,at:now}:null;
     if(inPianoRun)setState('checking','正在核验新片段，未确认的片段暂不计时');
+    else if(pendingPiano)setState('checking','请继续弹奏，确认后会计入开头');
+    else if(!active&&lastPiano)setState('paused','超过 5 秒未识别到钢琴，自动暂停');
+    else if(!active)setState('idle',quietWindows>=3?'收音很轻，请把手机靠近钢琴':'请弹奏钢琴，AI 正在分辨钢琴声和人声');
   }
   $('detectValue').textContent=strongPiano||confirmedPair?'✅ 钢琴已确认':
       softPiano?'🎹 连续演奏识别中':

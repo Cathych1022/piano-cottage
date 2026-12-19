@@ -34,6 +34,8 @@
     '本周练琴':'This week','我的小屋':'My cottage','钢琴小屋主导航':'Piano Cottage navigation',
     '等待钢琴声音':'Waiting for piano','连续演奏识别中':'Piano playing detected','已暂停':'Paused',
     '正在确认琴声':'Checking for piano','正在核验新片段，未确认的片段暂不计时':'Checking the latest audio. Only confirmed piano counts.',
+    '请继续弹奏，确认后会计入开头':'Keep playing. The first notes will count once confirmed.',
+    '收音很轻，请把手机靠近钢琴':'Very quiet input. Move the phone closer to the piano.',
     '本次练琴时长':'Practice time this session','练琴计时':'Practice timer','开始监听':'Start listening','停止监听':'Stop listening','重置':'Reset','重置本次计时':'Reset this session',
     '点击开始监听，让琴声点亮小屋':'Tap Start to fill your cottage with music',
     '连续 5 秒未识别到钢琴后自动暂停':'Pauses after 5 seconds without piano',
