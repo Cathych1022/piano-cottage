@@ -5,7 +5,7 @@ const FIVE_SECONDS = 5000;
 const AUDIO_INPUT_TIMEOUT = 3000;
 // Level quiet input for YAMNet only. Keep the meter and silence check on
 // the original samples, and never boost near-silence or clip a sharp attack.
-const MIN_PIANO_RMS = .00035;
+const MIN_PIANO_RMS = .00016;
 const MODEL_TARGET_RMS = .015;
 const MAX_INPUT_GAIN = 24;
 let windowSamples = 15600; // adjust to actual iPhone AudioContext sample rate
@@ -18,7 +18,7 @@ const LIBS = [
 let ctx=null, stream=null, source=null, node=null, silentGain=null, classifier=null;
 let listening=false, active=false, initializing=false, generation=0, raf=0;
 let lastPiano=0, lastWindowAccepted=false, accumulated=0, lastSave=0, lastUI=0;
-let lastAudioInput=0, audioInterrupted=false;
+let lastAudioInput=0, audioInterrupted=false, lastPianoEvidence=0, lastNote=null;
 let samples=[], sampleCount=0, pendingPiano=null, sensitivity=3, quietWindows=0;
 let history=window.P7.current().history;
 let wakeLockWarningShown=false;
@@ -72,10 +72,71 @@ function levelPianoInput(block,rms){
   // This window is a private copy, separate from the microphone callback.
   if(gain>1)for(let i=0;i<block.length;i++)block[i]*=gain;
 }
-function clearAudioWindow(){samples=[];sampleCount=0;pendingPiano=null;quietWindows=0;}
+function clearAudioWindow(){samples=[];sampleCount=0;pendingPiano=null;quietWindows=0;lastPianoEvidence=0;lastNote=null;}
 function addPractice(key,duration){
-  accumulated+=duration;
-  history[key]=(history[key]||0)+duration;
+  const added=window.P7.creditPractice(history,key,duration);
+  accumulated+=added;
+  if(added<duration)fail(history[key]?'当天累计时间不能超过 24 小时':'记录日期已达上限，请先导出备份');
+  return added===duration;
+}
+
+// YAMNet can give alternating high/low scores for the same repeated note.
+// Check short frames for a stable tuned fundamental AND an overtone. Use
+// normalized autocorrelation for pitch and a few Goertzel bins for partials.
+// No raw samples are retained between analysis windows.
+function pianoFrames(block,rate){
+  const stride=Math.max(1,Math.floor(rate/8000)),hz=rate/stride;
+  const frame=Math.round(.064*hz),hop=Math.round(.032*hz);
+  const pcm=new Float32Array(Math.floor(block.length/stride));
+  for(let i=0;i<pcm.length;i++){
+    let sum=0;
+    for(let j=0;j<stride;j++)sum+=block[i*stride+j];
+    pcm[i]=sum/stride;
+  }
+  const low=Math.floor(hz/1550),high=Math.ceil(hz/72);
+  const corr=new Float32Array(high+2);
+  let run=0,longest=0,stable=0,previous=0,dominant=null;
+  for(let start=0;start+frame<=pcm.length;start+=hop){
+    const end=start+frame;
+    let power=0,mean=0;
+    for(let i=start;i<end;i++){mean+=pcm[i];power+=pcm[i]*pcm[i];}
+    if(power<frame*MIN_PIANO_RMS**2||mean*mean>frame*power*.1){run=0;continue}
+    let lag=0;
+    for(let d=low-1;d<=high+1;d++){
+      let xy=0,total=0;
+      for(let i=start+d;i<end;i++){
+        const x=pcm[i],y=pcm[i-d];
+        xy+=x*y;total+=x*x+y*y;
+      }
+      corr[d]=total?2*xy/total:0;
+      if(d<=low)continue;
+      const a=corr[d-2],b=corr[d-1],c=corr[d];
+      if(b>.45&&b>a&&b>=c){
+        lag=d-1+.5*(a-c)/(a-2*b+c);
+        break;
+      }
+    }
+    if(!lag){run=0;continue}
+    const pitch=12*Math.log2(hz/lag/440),note=Math.round(pitch);
+    if(Math.abs(pitch-note)>.34){run=0;continue}
+    function partial(n){
+      const coefficient=2*Math.cos(2*Math.PI*n/lag);
+      let s1=0,s2=0;
+      for(let i=start;i<end;i++){
+        const s=pcm[i]+coefficient*s1-s2;
+        s2=s1;s1=s;
+      }
+      return 2*(s1*s1+s2*s2-coefficient*s1*s2)/(frame*power);
+    }
+    const fundamental=partial(1);
+    let overtone=0;
+    for(let n=2;n<=5&&n<lag/2;n++)overtone=Math.max(overtone,partial(n));
+    if(fundamental<.04||overtone<.002||fundamental+overtone<.3){run=0;continue}
+    run=previous===note?run+1:1;previous=note;
+    if(run>=3)stable+=run===3?3:1;
+    if(run>longest){longest=run;dominant=note;}
+  }
+  return {stable,longest,dominant};
 }
 function inspectAudio(block){
   if(!listening||!classifier)return;
@@ -97,6 +158,21 @@ function inspectAudio(block){
   const audible=energy>=MIN_PIANO_RMS;
   const strongPiano=audible && piano>=threshold && piano>=speech*.85 && !speechDominant;
   const inPianoRun=active && now-lastPiano<FIVE_SECONDS;
+  // Pitch alone also occurs in speech, other instruments and steady hum.
+  // Require piano evidence, or bridge just one obscured window of a run.
+  const instrument=/guitar|violin|flute|trumpet|cello|bowed|wind instrument|plucked|string section|brass|organ|accordion|saxophone|synthesizer/i;
+  const other=Math.max(0,...cats.filter(c=>instrument.test(c.categoryName||c.displayName)).map(c=>Number(c.score)||0));
+  const bridge=inPianoRun&&lastPianoEvidence>0&&now-lastPianoEvidence<duration*1.5;
+  const candidate=piano>=.003||keyboard>=.003||genericMusic>=.15;
+  const frames=audible&&sensitivity>=3&&candidate?pianoFrames(block,ctx.sampleRate):null;
+  // A second strike of a known key can be labelled "plucked string".
+  // Do not grant this tolerance to a new pitch or to an unrelated instrument.
+  const repeated=bridge&&lastNote!==null&&frames?.dominant===lastNote&&piano>=.003;
+  const shortNote=frames?.stable<=9&&genericMusic>=.15&&!speechDominant;
+  const competing=other>Math.max(repeated ? .22 : bridge ? .06 : .018,piano*1.65);
+  const mixedPiano=speechDominant&&piano>=.02&&keyboard>=.02&&genericMusic>=.5;
+  const pitched=frames&&!competing&&(bridge||shortNote||mixedPiano||(piano>=.003&&keyboard<=piano*1.25))&&
+      (speechDominant?frames.longest>=5&&frames.stable>=7:frames.longest>=3);
   const sustainThreshold=Math.max(.018,threshold*.35);
   const softPiano=inPianoRun && audible && piano>=sustainThreshold
       && piano>=speech*.65 && !speechDominant;
@@ -106,17 +182,19 @@ function inspectAudio(block){
       && keyboard>=.035 && genericMusic>=.5 && speech<piano*.5;
   const weakStart=!inPianoRun && audible && piano>speech && !speechDominant
       && (piano>=Math.max(.035,threshold*.6)||supportedPiano);
-  const confirmedPair=(weakStart||strongPiano) && pendingPiano && now-pendingPiano.at<=duration*2;
+  const confirmedPair=(weakStart||strongPiano||pitched) && pendingPiano && now-pendingPiano.at<=duration*2;
   quietWindows=audible?0:quietWindows+1;
-  lastWindowAccepted=Boolean(strongPiano || softPiano || confirmedPair);
+  lastWindowAccepted=Boolean(strongPiano || softPiano || confirmedPair || pitched);
   if(lastWindowAccepted){
-    if(confirmedPair)addPractice(pendingPiano.key,pendingPiano.duration);
+    if(confirmedPair&&!addPractice(pendingPiano.key,pendingPiano.duration))return;
     pendingPiano=null;
     lastPiano=now;
+    lastNote=frames?.dominant??null;
+    if(strongPiano||softPiano||weakStart||piano>=.003)lastPianoEvidence=now;
     active=true;
     setState('active','AI 确认是钢琴声音，正在累计有效练习时间 ♪');
     $('countdown').textContent='连续 5 秒未识别到钢琴后自动暂停';
-    addPractice(dayKey(),duration);
+    if(!addPractice(dayKey(),duration))return;
     window.P7.save();
   }else{
     pendingPiano=weakStart?{key:dayKey(),duration,at:now}:null;
@@ -125,7 +203,7 @@ function inspectAudio(block){
     else if(!active&&lastPiano)setState('paused','超过 5 秒未识别到钢琴，自动暂停');
     else if(!active)setState('idle',quietWindows>=3?'收音很轻，请把手机靠近钢琴':'请弹奏钢琴，AI 正在分辨钢琴声和人声');
   }
-  $('detectValue').textContent=strongPiano||confirmedPair?'✅ 钢琴已确认':
+  $('detectValue').textContent=strongPiano||confirmedPair||pitched?'✅ 钢琴已确认':
       softPiano?'🎹 连续演奏识别中':
       speechDominant?'🗣️ 识别到人声，不计时':
       inPianoRun||pendingPiano?'🎵 正在核验演奏片段':'⛔ 未确认钢琴';
@@ -141,7 +219,7 @@ function onAudio(event){
   $('micValue').textContent=percent+'%';$('micBar').style.width=percent+'%';
   // Streaming PCM blocks are copied because the audio callback's buffer is reused.
   let at=0;
-  while(at<input.length){const n=Math.min(input.length-at,windowSamples-sampleCount);samples.push(Float32Array.from(input.subarray(at,at+n)));sampleCount+=n;at+=n;
+  while(listening&&at<input.length){const n=Math.min(input.length-at,windowSamples-sampleCount);samples.push(Float32Array.from(input.subarray(at,at+n)));sampleCount+=n;at+=n;
     if(sampleCount===windowSamples){const joined=new Float32Array(windowSamples);let offset=0;for(const b of samples){joined.set(b,offset);offset+=b.length}samples=[];sampleCount=0;inspectAudio(joined)}
   }
 }
@@ -205,8 +283,9 @@ async function loadClassifier(){
   throw new Error('AI 模块加载失败（两条线路均失败）。'+errors.join('；'));
 }
 async function start(){
-  if(listening||initializing)return;
+  if(listening||initializing||window.P7.canRecord?.()===false)return;
   initializing=true;const myGeneration=++generation;
+  let requestingMic=false;
   wakeLockWarningShown=false;screenAwake.start();
   $('start').disabled=true;$('message').textContent='首次使用需联网下载 AI 模型（可能需要数秒）。音频只在手机上分析。';
   try{
@@ -218,7 +297,9 @@ async function start(){
     // Load ML before microphone so that unclassified audio is never mistakenly counted.
     await loadClassifier();if(myGeneration!==generation)return;
     windowSamples=Math.round(ctx.sampleRate*.975);
+    requestingMic=true;
     const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},video:false});
+    requestingMic=false;
     if(myGeneration!==generation){mic.getTracks().forEach(track=>track.stop());return;}
     stream=mic;
     source=ctx.createMediaStreamSource(stream);
@@ -236,10 +317,16 @@ async function start(){
     node.onaudioprocess=event=>{if(ctx===audioContext)onAudio(event);};
     updateListenButton(true);showListening();
     raf=requestAnimationFrame(uiLoop);
-  }catch(e){if(myGeneration===generation){await stop();$('message').textContent='无法启动钢琴 AI：'+(e.message||String(e))+'。请保持联网并在 Safari 重新打开。'}}
-  finally{initializing=false;$('start').disabled=false}
+  }catch(e){
+    if(myGeneration!==generation)return;
+    const message=requestingMic?
+      (['NotAllowedError','SecurityError'].includes(e.name)?'请在网站设置中允许使用麦克风，然后重新开始监听。':'无法使用麦克风，请检查设备是否连接或被占用。'):
+      '无法启动钢琴 AI：'+(e.message||String(e))+'。请保持联网并在 Safari 重新打开。';
+    fail(message);
+  }finally{if(myGeneration===generation){initializing=false;$('start').disabled=false}}
 }
 async function stop(){generation++;listening=false;active=false;cancelAnimationFrame(raf);
+  initializing=false;$('start').disabled=false;
   save(); // Save before asynchronous microphone/AudioContext cleanup.
   screenAwake.stop();
   if(node){node.onaudioprocess=null;try{node.disconnect()}catch{}node=null}if(source){try{source.disconnect()}catch{}source=null}if(silentGain){try{silentGain.disconnect()}catch{}silentGain=null}
@@ -255,7 +342,19 @@ function fail(message){stop();$('message').textContent=message;}
 $('start').onclick=()=>listening?stop():start();
 $('reset').onclick=()=>{if(window.I18n.confirm('重置本次累计时间？今日练习记录不会清除。')){accumulated=0;clearAudioWindow();updateStats()}};
 $('settings').onclick=()=>$('settingsDialog').showModal();$('closeSettings').onclick=()=>$('settingsDialog').close();
-$('sensitivity').oninput=e=>{sensitivity=Number(e.target.value);pendingPiano=null;$('sensitivityText').textContent=['非常严格','严格','标准','宽松','很宽松'][sensitivity-1]};
+const sensitivityKey='piano-cottage-sensitivity';
+function setSensitivity(value){
+  const n=Number(value);
+  sensitivity=Number.isInteger(n)&&n>=1&&n<=5?n:3;
+  pendingPiano=null;
+  $('sensitivity').value=String(sensitivity);
+  $('sensitivityText').textContent=['非常严格','严格','标准','宽松','很宽松'][sensitivity-1];
+}
+try{setSensitivity(localStorage.getItem(sensitivityKey))}catch{setSensitivity(3)}
+$('sensitivity').oninput=e=>{
+  setSensitivity(e.target.value);
+  try{localStorage.setItem(sensitivityKey,String(sensitivity))}catch{window.P7.notify('灵敏度仅在本次使用中生效')}
+};
 function returnToForeground(){
   screenAwake.resume();
   if(!listening||document.hidden)return;
@@ -288,7 +387,7 @@ window.PianoSession={
   async switchTo(id){
     if(id===window.P7.current().id)return;
     await this.stopListening();
-    window.P7.changeActive(id);
+    if(window.P7.changeActive(id)===false)return;
     await this.refreshProfile();
   }
 };

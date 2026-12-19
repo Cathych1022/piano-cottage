@@ -1,6 +1,6 @@
-// Piano Cottage v26 offline shell. AI assets require first-time network access.
-const CACHE='piano-cottage-v26';
-const ASSETS=['./screen-awake.js?v=26','./assets/peeking-kitten-v18.webp','./assets/sleeping-garden-v18.webp','./dashboards-v18.css?v=26','./assets/weekly-garden-v18.webp','./assets/botanical-paper-v18.webp','./','./index.html','./app.js?v=26','./v7.js?v=26','./v7.css?v=26','./cottage.css?v=26','./mobile.css?v=26','./storybook-details.css?v=26','./cottage-v15.css?v=26','./i18n.js?v=26','./assets/keyboard-kitten-v15.png','./assets/avatars-watercolor-v15.png','./assets/fonts/cottage-playful.woff2','./assets/fonts/cottage-text.woff2','./assets/fonts/cottage-hand.woff2','./cottage.js?v=26','./assets/cottage-watercolor.png','./assets/garden-watercolor.png','./assets/cat-companions.png','./assets/timer-parchment-v14.png','./assets/girl-avatar-v14.png','./manifest.webmanifest','./icon.svg'];
+// Piano Cottage v27 offline shell. AI assets require first-time network access.
+const CACHE='piano-cottage-v27';
+const ASSETS=['./screen-awake.js?v=27','./assets/peeking-kitten-v18.webp','./assets/sleeping-garden-v18.webp','./dashboards-v18.css?v=27','./assets/weekly-garden-v18.webp','./assets/botanical-paper-v18.webp','./','./index.html','./app.js?v=27','./v7.js?v=27','./v7.css?v=27','./cottage.css?v=27','./mobile.css?v=27','./storybook-details.css?v=27','./cottage-v15.css?v=27','./i18n.js?v=27','./assets/keyboard-kitten-v15.png','./assets/avatars-watercolor-v15.png','./assets/fonts/cottage-playful.woff2','./assets/fonts/cottage-text.woff2','./assets/fonts/cottage-hand.woff2','./cottage.js?v=27','./assets/cottage-watercolor.png','./assets/garden-watercolor.png','./assets/cat-companions.png','./assets/timer-parchment-v14.png','./assets/girl-avatar-v14.png','./manifest.webmanifest','./icon.svg'];
 self.addEventListener('install',event=>{
  event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)).then(()=>self.skipWaiting()));
 });

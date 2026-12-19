@@ -13,8 +13,9 @@ const seed=()=>({version:7,activeId:'pfirst01',profiles:[
 
 // Exercise the real persistence, PCM processing and lifecycle handlers without
 // a browser, microphone or animation frames. Storage is isolated in memory.
-function app(saved=seed(),closeWait=Promise.resolve()){
+function app(saved=seed(),closeWait=Promise.resolve(),preference){
  const storage=new Map([[key,JSON.stringify(saved)]]),elements=new Map(),events=new Map();
+ if(preference!==undefined)storage.set('piano-cottage-sensitivity',preference);
  let full=false,processor,audioContext,saveCount=0,now=10000,resumeError=null;
  const element=id=>{
   if(String(id).startsWith('v7')||['profileName','profileAvatar'].includes(id))return null;
@@ -48,7 +49,8 @@ function app(saved=seed(),closeWait=Promise.resolve()){
    context.categories=[{categoryName:'Piano',score:piano},{categoryName:'Speech',score:speech},...extra];
    for(const [length,rms] of blocks){
     now+=length/16;
-    processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(length).fill(rms)}});
+    const data=typeof rms==='number'?new Float32Array(length).fill(rms):rms;
+    processor.onaudioprocess({inputBuffer:{getChannelData:()=>data}});
    }
   }
  };
@@ -65,7 +67,8 @@ test('each recognized window is stored immediately and survives reload without S
 
 test('Stop persists before waiting for audio shutdown',async()=>{
  let finishClose;const closing=new Promise(resolve=>{finishClose=resolve;});
- const a=app(seed(),closing);await a.element('start').onclick();a.feed();
+ const a=app(seed(),closing);await a.element('start').onclick();
+ a.full(true);a.feed();a.full(false); // one pending write to flush
  const writes=a.saveCount(),stop=a.element('start').onclick();
  assert.equal(a.saveCount(),writes+1);
  assert.equal(a.saved().profiles[0].history[day],60975);
@@ -73,11 +76,15 @@ test('Stop persists before waiting for audio shutdown',async()=>{
 });
 
 test('hiding and leaving the page flush local records',async()=>{
- const a=app();await a.element('start').onclick();a.feed();
+ const a=app();await a.element('start').onclick();a.full(true);a.feed();a.full(false);
  let writes=a.saveCount();a.document.hidden=true;a.events.get('visibilitychange')();
  assert.equal(a.saveCount(),writes+1);
- writes=a.saveCount();a.events.get('pagehide')();assert.equal(a.saveCount(),writes+1);
  assert.equal(a.saved().profiles[0].history[day],60975);
+ a.document.hidden=false;a.events.get('visibilitychange')();
+ a.full(true);a.feed();a.full(false);
+ writes=a.saveCount();a.events.get('pagehide')();assert.equal(a.saveCount(),writes+1);
+ assert.equal(a.saved().profiles[0].history[day],61950);
+ a.events.get('pagehide')();assert.equal(a.saveCount(),writes+1,'clean page never writes stale data');
 });
 
 test('a failed write retains counted time in memory and a later retry saves it once',async()=>{
@@ -217,4 +224,79 @@ test('the extra weak-start path respects strict mode and cannot carry across Sto
  await a.window.PianoSession.switchTo('psecond1');await a.element('start').onclick();
  soft();assert.deepEqual(a.saved().profiles[1].history,{});
  a.feed(.4);assert.equal(a.saved().profiles[1].history[day],1950);
+});
+
+function tone(frequency,overtones=true,duration=.975){
+ const samples=new Float32Array(15600);
+ for(let i=0;i<Math.min(duration*16000,samples.length);i++){
+  const phase=2*Math.PI*frequency*i/16000;
+  samples[i]=.02*(Math.sin(phase)+(overtones ? .3*Math.sin(2*phase) : 0))*Math.exp(-2*i/16000);
+ }
+ return [[samples.length,samples]];
+}
+test('a tuned repeated note survives alternating weak scores and a competing plucked label',async()=>{
+ const a=app();await a.element('start').onclick();
+ for(let i=0;i<3;i++){
+  a.feed(.08,0,tone(440),keyboardMusic);
+  a.feed(.016,0,tone(440),[{categoryName:'Plucked string instrument',score:.11}]);
+ }
+ assert.equal(a.saved().profiles[0].history[day],65850);
+ a.feed(.016,0,tone(330),[{categoryName:'Guitar',score:.18}]);
+ assert.equal(a.saved().profiles[0].history[day],65850);
+});
+test('short notes and notes under speech can count but unpitched gaps cannot',async()=>{
+ const a=app();await a.element('start').onclick();
+ a.feed(.004,0,tone(440,true,.18),keyboardMusic);
+ a.feed(0,0,[[15600,0]]);
+ a.feed(.025,.36,tone(523.25),keyboardMusic);
+ assert.equal(a.saved().profiles[0].history[day],61950);
+});
+test('pure tones, steady buzz without piano evidence, voice and other instruments cannot start',async()=>{
+ const a=app();await a.element('start').onclick();
+ for(let i=0;i<3;i++){
+  a.feed(.04,0,tone(440,false),[{categoryName:'Music',score:.8}]);
+  a.feed(0,0,tone(440),[{categoryName:'Music',score:.8}]);
+  a.feed(0,.98,tone(440));
+  a.feed(.015,0,tone(440),[{categoryName:'Cello',score:.4}]);
+ }
+ assert.equal(a.saved().profiles[0].history[day],60000);
+});
+test('sensitivity is restored at launch, invalid stored values fall back to Standard',()=>{
+ const a=app(seed(),undefined,'5');
+ assert.equal(a.element('sensitivityText').textContent,'很宽松');
+ a.element('sensitivity').oninput({target:{value:'2'}});
+ const saved=a.context.localStorage.getItem('piano-cottage-sensitivity');
+ assert.equal(app(seed(),undefined,saved).element('sensitivity').value,'2');
+ assert.equal(app(seed(),undefined,'9').element('sensitivity').value,'3');
+});
+test('permission denial tells the player how to enable the microphone',async()=>{
+ const a=app();
+ a.context.navigator.mediaDevices.getUserMedia=async()=>{throw Object.assign(Error('Permission denied'),{name:'NotAllowedError'})};
+ await a.element('start').onclick();
+ assert.match(a.element('message').textContent,/允许使用麦克风/);
+ assert.equal(a.element('start').disabled,false);
+});
+test('an old pending permission request cannot block or alter a new player session',async()=>{
+ const a=app();let resolveOld,entered,stopped=0;
+ const waiting=new Promise(resolve=>{entered=resolve});
+ const devices=a.context.navigator.mediaDevices,normal=devices.getUserMedia;
+ devices.getUserMedia=()=>new Promise(resolve=>{resolveOld=resolve;entered()});
+ const starting=a.element('start').onclick();await waiting;
+ await a.window.PianoSession.switchTo('psecond1');
+ assert.equal(a.element('start').disabled,false);
+ devices.getUserMedia=normal;await a.element('start').onclick();
+ resolveOld({getTracks:()=>[{stop(){stopped++}}]});await starting;
+ assert.equal(stopped,1);assert.equal(a.element('start').textContent,'停止监听');
+ a.feed();assert.equal(a.saved().profiles[1].history[day],975);
+});
+test('automatic practice cannot create data that will disappear on reload at either limit',async()=>{
+ const a=app();a.window.P7.addManualTime(day,1439,'1022');
+ await a.element('start').onclick();a.feed();
+ assert.equal(a.saved().profiles[0].history[day],86400000);
+ assert.match(a.element('message').textContent,/24 小时/);
+ const full=seed();full.profiles[0].history={};
+ for(let i=0;i<5000;i++)full.profiles[0].history[new Date(Date.UTC(2000,0,i+1)).toISOString().slice(0,10)]=60000;
+ const b=app(full);await b.element('start').onclick();b.feed();
+ assert.match(b.element('message').textContent,/日期已达上限/);
+ assert.deepEqual(app(b.saved()).saved(),full);
 });

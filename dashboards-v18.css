@@ -165,3 +165,86 @@ html:lang(en) .mine-footer .backup-note { font-size:12px; }
   html:lang(en) :is(.weekly,.mine) .goal-line strong { font-size:19px; }
   html:lang(en) .goal-line>span { font-size:16px; }
 }
+
+/* Measure the space left after the status bar, heading and safe-area nav.
+   Give artwork flexible space first, then tighten just the shorter layouts. */
+@media (max-width:699px) {
+  .app:is([data-page=weekly],[data-page=mine]) .screens { container: journal / size; }
+}
+@container journal (max-height:675px) {
+  .garden-footer.weekly-footer,.mine .garden-footer.mine-footer {
+    flex:1 1 0; min-height:36px; background-size:100% auto;
+  }
+  .weekly,.mine { height:100%; gap:5px; }
+  .weekly { padding-top:38px; }
+  .mine { padding-top:4px; }
+  .goals-card { padding-block:6px; }
+  .goal-row,.goal-row+.goal-row { padding-block:4px; }
+  .goal-row+.goal-row { margin-top:2px; }
+  .chart-plot { --plot-height:clamp(74px,calc(40cqh - 130px),111px); }
+  .reward-cards>div,.week-totals { padding-block:6px; }
+  .family-heading { flex-wrap:nowrap; padding-bottom:2px; }
+  .family-card { padding-block:4px; }
+  .member-row { padding-block:2px; }
+  .calendar-card { padding-block:6px; }
+  .v7-calendar { gap:1px; }
+  .v7-date { height:clamp(25px,calc(6cqh - 4px),32px); }
+  .weekly-footer .v7-reward-note,.mine-footer .backup-note {
+    width:fit-content; max-width:98%; margin:auto; padding:1px 6px;
+    background:#faeac9cd; border-radius:12px;
+  }
+}
+@container journal (max-height:545px) {
+  .goals-card { padding-block:4px; }
+  .goal-line>.icon { width:21px; height:21px; }
+  .goal-track { margin-top:1px; }
+  .chart-card { padding-block:6px; }
+  .chart-card h2 { font-size:17px; }
+  .chart-card .v7-week-nav button { min-height:26px; }
+  .reward-cards>div,.week-totals { padding-block:4px; }
+  .reward-cards>div,html:lang(en) .reward-cards>div { font-size:16px; }
+  .reward-cards #v7streak,.week-totals strong,.week-totals #v7weekCompare { font-size:21px; }
+  .star-row { margin-top:0; }
+  .star-row .icon { width:21px; height:21px; }
+  .family-heading .portrait.large { width:44px; height:44px; }
+  #memberName { font-size:19px; }
+  .family-info small { margin:0; }
+  .member .portrait { width:32px; height:32px; }
+  .calendar-card .v7-week-nav button { height:32px; }
+  .calendar-card .v7-backup,.calendar-day-actions { margin-top:4px; }
+  .v7-backup button { min-height:38px; padding:4px 2px; font-size:16px; }
+  .v7-weekday { padding:0; }
+  .v7-date { font-size:15px; padding-bottom:5px; }
+  .v7-date-mark { bottom:-2px; }
+  .v7-date.starred .v7-date-mark { font-size:10px; }
+}
+@container journal (max-height:475px) {
+  .weekly,.mine { gap:3px; }
+  .weekly { padding-top:35px; }
+  .goals-cat { width:68px; top:-39px; }
+  .goal-line strong,html:lang(en) .weekly .goal-line strong,.goal-line>span { font-size:15px; }
+  .goal-row,.goal-row+.goal-row { padding-block:2px; }
+  .chart-plot { --plot-height:67px; margin-top:1px; }
+  .reward-icon .icon { width:15px; height:15px; margin-right:2px; }
+  .family-card,.calendar-card { padding-block:3px; }
+  .family-card { padding-inline:9px; }
+  .member { gap:0; padding:1px; }
+  .family-heading .small-button,html:lang(en) .family-heading .small-button { font-size:13px; }
+  .calendar-card .v7-backup { gap:4px; }
+  html:lang(en) #v7manualButton,html:lang(en) .v7-day-detail { font-size:13px; }
+  #v7manualButton { padding-inline:6px; }
+  .weekly-footer .v7-reward-note,.mine-footer .backup-note { display:none; }
+}
+@container journal (max-height:590px) {
+  .mine .garden-footer.mine-footer { background-size:100% min(33.34vw,129%); }
+  .mine-footer .backup-note { display:none; }
+  .mine .family-heading .portrait.large { width:43px; height:43px; }
+  .mine .family-info small { margin-top:0; line-height:16px; }
+  .mine .family-info small:before { font-size:14px; }
+  .mine #memberName { font-size:19px; line-height:23px; }
+  .mine .member .portrait { height:32px; width:32px; }
+  .mine .member-name { line-height:16px; }
+  .calendar-card .v7-week-nav strong,html:lang(en) .calendar-card .v7-week-nav strong { font-size:19px; }
+  .mine .v7-weekday { line-height:18px; }
+  .mine .v7-date { height:clamp(24px,calc(5cqh - 1px),29px); }
+}

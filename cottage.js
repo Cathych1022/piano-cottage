@@ -125,7 +125,7 @@
   const titles={practice:['home','钢琴小屋'],weekly:['chart','本周练琴'],mine:['user','我的小屋']};
   function show(page){
     if(!pages[page])page='practice';
-    if(root.dataset.page!==page)window.P7.save();
+    if(root.dataset.page!==page){window.P7.save();window.P7.refresh();}
     Object.entries(pages).forEach(([key,n])=>{n.hidden=key!==page;});
     nav.querySelectorAll('button').forEach(b=>{b.classList.toggle('selected',b.dataset.page===page);if(b.dataset.page===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     root.dataset.page=page;header.querySelector('.title').innerHTML=icon(titles[page][0])+'<span>'+titles[page][1]+'</span>';
@@ -155,7 +155,7 @@
     const starCount=Number.parseInt($('v7stars').textContent,10)||0;
     $('starRow').innerHTML=Array.from({length:5},(_,i)=>'<span class="'+(i<Math.min(5,starCount)?'earned':'')+'">'+icon('star')+'</span>').join('');
     $('starRow').setAttribute('aria-hidden','true');
-    let profiles=[];try{profiles=JSON.parse(localStorage.getItem('piano-cottage-v7-data')||'{}').profiles||[];}catch{}
+    const profiles=window.P7.profiles();
     const signature=JSON.stringify(profiles.map(x=>[x.id,x.name,x.avatar,x.avatarPhoto]))+p.id;
     if(signature!==memberSignature){
       memberSignature=signature;const members=$('members');members.replaceChildren();

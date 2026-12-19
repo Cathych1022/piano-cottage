@@ -16,7 +16,7 @@ const displayTime=ms=>minutes(ms)>=60?Math.floor(minutes(ms)/60)+'小时'+minute
 const id=()=>('p'+Date.now().toString(36)+Math.random().toString(36).slice(2,9));
 const safeName=s=>String(s||'').trim().replace(/[\u0000-\u001f]/g,'').slice(0,24);
 const safeGoal=(v,fallback,max=360)=>Number.isFinite(Number(v))?Math.min(max,Math.max(1,Math.round(Number(v)))):fallback;
-const number=n=>Number.isFinite(Number(n))?Math.min(Number(n),86400000):0;
+const DAY_LIMIT=86400000, DATE_LIMIT=5000;
 // A small raster data URL stays local and travels with the existing JSON backup.
 // Old backups without photos retain their cartoon avatars.
 function safePhoto(value){
@@ -31,10 +31,13 @@ function applyAvatar(node,p){
 }
 const emptyProfile=(name,avatar)=>({id:id(),name:safeName(name)||'我的练琴',avatar:AVATARS.includes(avatar)?avatar:'🐱',dailyGoal:20,weeklyGoal:120,history:{}});
 function validHistory(h){
- const out={};if(!h||typeof h!=='object'||Array.isArray(h))return out;
- Object.entries(h).slice(0,5000).forEach(([day,ms])=>{
-  if(/^\d{4}-\d{2}-\d{2}$/.test(day)&&dateKey(dateFromKey(day))===day&&Number.isFinite(Number(ms))&&Number(ms)>=0)out[day]=number(ms);
- });return out;
+ const invalid='练琴记录不完整或格式有误，已保留原数据';
+ if(!h||typeof h!=='object'||Array.isArray(h)||Object.keys(h).length>DATE_LIMIT)throw Error(invalid);
+ for(const [day,ms] of Object.entries(h)){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||dateKey(dateFromKey(day))!==day||
+     !Number.isFinite(ms)||ms<0||ms>DAY_LIMIT)throw Error(invalid);
+ }
+ return {...h};
 }
 function validated(raw){
  if(!raw||raw.version!==7||!Array.isArray(raw.profiles)||raw.profiles.length<1||raw.profiles.length>30)throw Error('不是有效的 v7 备份（用户数量不正确）');
@@ -49,19 +52,104 @@ function validated(raw){
  return {version:7,profiles,activeId:used.has(raw.activeId)?raw.activeId:profiles[0].id};
 }
 function initial(){
- let old={};try{old=JSON.parse(localStorage.getItem(LEGACY)||'{}')}catch(e){}
+ const old=JSON.parse(localStorage.getItem(LEGACY)??'{}');
  const p=emptyProfile('我的练琴','🐱');p.history=validHistory(old);
  return {version:7,profiles:[p],activeId:p.id};
 }
-let state;
-try{const saved=localStorage.getItem(KEY);state=saved?validated(JSON.parse(saved)):initial();}
-catch(e){state=initial();}
-let storageWarningShown=false;
-function persist(){
- try{localStorage.setItem(KEY,JSON.stringify(state));storageWarningShown=false;return true}
- catch(e){if(!storageWarningShown){storageWarningShown=true;notify('存储空间不可用，请先导出备份')}return false}
+const readWarning='无法读取练琴记录。原数据已保留，请重新打开或恢复备份。';
+const conflict='其他页面更新了档案，请先导出备份并重新打开';
+let state,lastRaw,base,readBlocked=false;
+function load(){
+ lastRaw=localStorage.getItem(KEY);
+ state=lastRaw===null?initial():validated(JSON.parse(lastRaw));
+ base=JSON.stringify(state);
 }
+try{load()}catch{
+ // Retry one transient failure. Never persist the placeholder on a bad read.
+ try{load()}catch{
+  readBlocked=true;
+  const p=emptyProfile('我的练琴','🐱');
+  state={version:7,activeId:p.id,profiles:[p]};
+ }
+}
+let storageWarningShown=false;
+// Apply only local edits to the latest snapshot. Practice history is additive.
+// Replacing an entire history is reserved for an explicitly confirmed import.
+function mergeChanges(remote,before){
+ const find=(data,id)=>data.profiles.find(p=>p.id===id);
+ for(const old of before.profiles){
+  const here=find(state,old.id),there=find(remote,old.id);
+  if(!here){
+   if(there&&JSON.stringify(there)!==JSON.stringify(old))throw Error(conflict);
+   remote.profiles=remote.profiles.filter(p=>p.id!==old.id);
+   continue;
+  }
+  if(!there){
+   if(here.id===state.activeId||JSON.stringify(here)!==JSON.stringify(old))throw Error(conflict);
+   continue;
+  }
+  for(const field of ['name','avatar','avatarPhoto','dailyGoal','weeklyGoal']){
+   if(here[field]===old[field])continue;
+   if(there[field]!==old[field]&&there[field]!==here[field])throw Error(conflict);
+   if(here[field]===undefined)delete there[field];else there[field]=here[field];
+  }
+  for(const [date,ms] of Object.entries(here.history)){
+   const delta=ms-(old.history[date]||0);
+   if(delta)there.history[date]=(there.history[date]||0)+delta;
+  }
+ }
+ for(const p of state.profiles)if(!find(before,p.id))remote.profiles.push(p);
+ if(state.activeId!==before.activeId)remote.activeId=state.activeId;
+ if(!find(remote,state.activeId))throw Error(conflict);
+ return validated(remote);
+}
+function adopt(remote){
+ // Keep the running timer attached to its current player, even if another
+ // tab has selected a different family member.
+ const active=current(),next=remote.profiles.find(p=>p.id===active.id);
+ for(const date of Object.keys(active.history))if(!(date in next.history))delete active.history[date];
+ Object.assign(active.history,next.history);
+ next.history=active.history;
+ state={...remote,activeId:active.id};
+}
+function persist(replace=false){
+ try{
+  if(readBlocked&&!replace)throw Error(readWarning);
+  const raw=localStorage.getItem(KEY),local=JSON.stringify(state);
+  const dirty=replace||base!==local||lastRaw===null;
+  let merged=null;
+  if(!replace&&raw!==lastRaw){
+   if(raw===null||lastRaw===null)throw Error(conflict);
+   merged=mergeChanges(validated(JSON.parse(raw)),JSON.parse(base));
+  }
+  const next=merged?JSON.stringify(merged):local;
+  if(dirty)localStorage.setItem(KEY,next);
+  if(merged)adopt(merged);
+  lastRaw=dirty?next:raw;
+  base=merged?JSON.stringify(state):local;
+  readBlocked=false;storageWarningShown=false;
+ }catch(e){
+  if(!storageWarningShown){
+   storageWarningShown=true;
+   notify(readBlocked?readWarning:e.message===conflict?conflict:'存储空间不可用，请先导出备份');
+  }
+  return false;
+ }
+ return true;
+}
+window.addEventListener?.('storage',e=>{
+ if(e.key===KEY&&!readBlocked&&JSON.stringify(state)===base&&persist()){
+  refresh();window.PianoSession?.refreshStats?.();
+ }
+});
 function current(){return state.profiles.find(p=>p.id===state.activeId)||state.profiles[0]}
+function creditPractice(history,day,ms){
+ const previous=history[day]||0;
+ if(!Object.hasOwn(history,day)&&Object.keys(history).length>=DATE_LIMIT)return 0;
+ const added=Math.min(ms,DAY_LIMIT-previous);
+ if(added>0)history[day]=previous+added;
+ return added;
+}
 // A local parental gate, not server authentication. Keep the history object
 // shared with the live timer, and roll back the addition if storage fails.
 function addManualTime(day,amount,password,profileId=current().id){
@@ -70,8 +158,8 @@ function addManualTime(day,amount,password,profileId=current().id){
  if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day)||dateKey(dateFromKey(day))!==day||day<'1900-01-01'||day>dateKey(new Date()))throw Error('请选择有效日期，不能晚于今天');
  if(typeof amount!=='number'||!Number.isInteger(amount)||amount<1||amount>1440)throw Error('请输入 1–1440 的整数分钟');
  const history=p.history,existed=Object.hasOwn(history,day),previous=history[day]||0;
- if(previous+amount*60000>86400000)throw Error('当天累计时间不能超过 24 小时');
- if(!existed&&Object.keys(history).length>=5000)throw Error('记录日期已达上限，请先导出备份');
+ if(previous+amount*60000>DAY_LIMIT)throw Error('当天累计时间不能超过 24 小时');
+ if(!existed&&Object.keys(history).length>=DATE_LIMIT)throw Error('记录日期已达上限，请先导出备份');
  history[day]=previous+amount*60000;
  if(!persist()){if(existed)history[day]=previous;else delete history[day];throw Error('保存失败，存储空间不足，请先导出备份')}
  const d=dateFromKey(day),now=new Date();selectedDay=day;monthOffset=(d.getFullYear()-now.getFullYear())*12+d.getMonth()-now.getMonth();
@@ -86,7 +174,12 @@ function notify(message){const n=$('v7notice');if(n){
  close.onclick=()=>{clearTimeout(noticeTimer);n.hidden=true};
  n.replaceChildren(text,close);n.hidden=false;noticeTimer=setTimeout(()=>{n.hidden=true},8000);
 }}
-function changeActive(target){if(!state.profiles.some(p=>p.id===target))return;state.activeId=target;selectedDay='';weekOffset=0;monthOffset=0;persist();refresh()}
+function changeActive(target){
+ if(!state.profiles.some(p=>p.id===target))return false;
+ const previous=state.activeId;state.activeId=target;
+ if(!persist()){state.activeId=previous;return false}
+ selectedDay='';weekOffset=0;monthOffset=0;refresh();return true;
+}
 function addProfile(name,avatar,avatarPhoto=''){
  if(state.profiles.length>=30)throw Error('最多支持 30 个用户');
  const p=emptyProfile(name,avatar);if(!safeName(name))throw Error('请输入姓名');
@@ -107,11 +200,13 @@ function updateProfile(profileId,fields){
 }
 function removeProfile(profileId){
  if(state.profiles.length===1)throw Error('至少保留一个用户');
+ const previous={...state};
  state.profiles=state.profiles.filter(p=>p.id!==profileId);
  if(state.activeId===profileId)state.activeId=state.profiles[0].id;
- selectedDay='';weekOffset=0;monthOffset=0;persist();refresh();
+ if(!persist()){state=previous;return false}
+ selectedDay='';weekOffset=0;monthOffset=0;refresh();return true;
 }
-function restore(json){const next=validated(json),previous=state;state=next;if(!persist()){state=previous;throw Error('保存失败，存储空间不足，请先导出备份')}selectedDay='';weekOffset=0;monthOffset=0;refresh();}
+function restore(json){const next=validated(json),previous=state;state=next;if(!persist(true)){state=previous;throw Error('保存失败，存储空间不足，请先导出备份')}selectedDay='';weekOffset=0;monthOffset=0;refresh();}
 function startOfWeek(offset){return shift(monday(new Date()),offset*7)}
 function weekTotal(p,start){let total=0;for(let i=0;i<7;i++)total+=p.history[dateKey(shift(start,i))]||0;return total}
 function practiced(p,key){return (p.history[key]||0)>0}
@@ -288,17 +383,24 @@ function initUI(){
  $('v7cancelProfile').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{photoRequest++;});
  $('v7saveProfile').onclick=()=>saveProfileDraft();
  $('v7addProfile').onclick=async()=>{try{const name=safeName($('v7name').value);if(!name)throw Error('请输入新用户名');await window.PianoSession.stopListening();const x=addProfile(name,selectedAvatar,selectedPhoto);await window.PianoSession.refreshProfile();paintProfiles();notify('已创建用户：'+x.name)}catch(e){$('v7photoStatus').textContent=e.message}};
- $('v7deleteProfile').onclick=async()=>{if(state.profiles.length===1){notify('至少保留一个用户');return}const p=current();if(!window.I18n.confirm('永久删除「'+p.name+'」及其全部练琴记录？建议先导出备份。'))return;await window.PianoSession.stopListening();removeProfile(p.id);await window.PianoSession.refreshProfile();paintProfiles();notify('用户已删除')};
+ $('v7deleteProfile').onclick=async()=>{if(state.profiles.length===1){notify('至少保留一个用户');return}const p=current();if(!window.I18n.confirm('永久删除「'+p.name+'」及其全部练琴记录？建议先导出备份。'))return;await window.PianoSession.stopListening();if(!removeProfile(p.id))return;await window.PianoSession.refreshProfile();paintProfiles();notify('用户已删除')};
  $('v7goalButton').onclick=()=>{$('v7dailyInput').value=current().dailyGoal;$('v7weeklyInput').value=current().weeklyGoal;goals.showModal()};
  $('v7closeGoal').onclick=()=>goals.close();
- $('v7saveGoal').onclick=()=>{const daily=Number($('v7dailyInput').value),weekly=Number($('v7weeklyInput').value);if(!Number.isInteger(daily)||daily<1||daily>360||!Number.isInteger(weekly)||weekly<1||weekly>3000){notify('每日目标需为 1–360 分钟，每周目标需为 1–3000 分钟');return}updateProfile(current().id,{dailyGoal:daily,weeklyGoal:weekly});goals.close();notify('目标已保存')};
+ $('v7saveGoal').onclick=()=>{const daily=Number($('v7dailyInput').value),weekly=Number($('v7weeklyInput').value);if(!Number.isInteger(daily)||daily<1||daily>360||!Number.isInteger(weekly)||weekly<1||weekly>3000){notify('每日目标需为 1–360 分钟，每周目标需为 1–3000 分钟');return}try{updateProfile(current().id,{dailyGoal:daily,weeklyGoal:weekly});goals.close();notify('目标已保存')}catch(e){notify(e.message)}};
  $('v7weekBack').onclick=()=>{weekOffset=Math.max(-104,weekOffset-1);render()};
  $('v7weekForward').onclick=()=>{weekOffset=Math.min(0,weekOffset+1);render()};
  $('v7monthBack').onclick=()=>{monthOffset=Math.max(-120,monthOffset-1);selectedDay='';render()};
  $('v7monthForward').onclick=()=>{monthOffset=Math.min(0,monthOffset+1);selectedDay='';render()};
  $('v7export').onclick=()=>{
-  try{persist();const data=JSON.stringify({...state,exportedAt:new Date().toISOString()},null,2);
-   const blob=new Blob([data],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='piano-cottage-backup-'+dateKey(new Date())+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);notify('备份已生成，请将 JSON 文件保存到 iPhone 文件 App 或云盘。');
+  try{
+   if(!readBlocked)persist();
+   // Preserve a readable but damaged payload for recovery, never export a blank placeholder.
+   const data=readBlocked?localStorage.getItem(KEY)??localStorage.getItem(LEGACY):JSON.stringify({...state,exportedAt:new Date().toISOString()},null,2);
+   if(!data)throw Error(readWarning);
+   const blob=new Blob([data],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+   a.href=url;a.download=(readBlocked?'piano-cottage-recovery-':'piano-cottage-backup-')+dateKey(new Date())+'.json';
+   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+   notify(readBlocked?'已导出原始数据，请修复后再恢复。':'备份已生成，请将 JSON 文件保存到 iPhone 文件 App 或云盘。');
   }catch(e){notify('备份失败：'+e.message)}
  };
  $('v7importButton').onclick=()=>$('v7importFile').click();
@@ -313,7 +415,9 @@ function initUI(){
  };
  refresh();
 }
-const api={current,save:persist,refresh,restore,changeActive,addProfile,updateProfile,removeProfile,addManualTime,initUI,
+const api={current,save:()=>persist(),refresh,restore,changeActive,addProfile,updateProfile,removeProfile,addManualTime,initUI,creditPractice,
+ profiles:()=>state.profiles.slice(),
+ canRecord(){if(readBlocked)notify(readWarning);return !readBlocked},
  dateKey,minutes,weekTotal,notify,applyAvatar};
 window.P7=api;
 initUI();

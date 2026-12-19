@@ -6,12 +6,73 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../v7.js'),'ut
 const key='piano-cottage-v7-data';
 const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0v8AAAAASUVORK5CYII=';
 const seed=()=>({version:7,activeId:'pfirst01',profiles:[{id:'pfirst01',name:'Elly',avatar:'👧',dailyGoal:20,weeklyGoal:120,history:{'2026-11-14':1320000}},{id:'psecond1',name:'Mom',avatar:'🐱',dailyGoal:15,weeklyGoal:90,history:{}}]});
-function app(saved=seed()){
- const storage=new Map([[key,JSON.stringify(saved)]]);let full=false;
+function app(saved=seed(),storage=new Map([[key,JSON.stringify(saved)]])){
+ let full=false;
  const context={window:{},document:{getElementById:()=>null,querySelector:()=>null},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>{if(full)throw Error('QuotaExceeded');storage.set(k,v)}},setTimeout,clearTimeout};
  vm.runInNewContext(source,context);
  return {p:context.window.P7,saved:()=>JSON.parse(storage.get(key)),full:()=>{full=true}};
 }
+test('an idle tab cannot roll back newer practice or a profile edit',()=>{
+ const storage=new Map([[key,JSON.stringify(seed())]]);
+ const a=app(null,storage),b=app(null,storage);
+ a.p.addManualTime('2026-11-14',5,'1022');
+ a.p.updateProfile('pfirst01',{name:'Ellie'});
+ const before=storage.get(key);
+ assert.equal(b.p.save(),true);
+ assert.equal(storage.get(key),before);
+ assert.equal(b.p.current().history['2026-11-14'],1620000);
+ b.p.changeActive('psecond1');
+ assert.equal(b.saved().profiles[0].name,'Ellie');
+});
+test('two independent tabs merge only their increments and preserve timer references',()=>{
+ const storage=new Map([[key,JSON.stringify(seed())]]);
+ const a=app(null,storage),b=app(null,storage),date='2026-11-14';
+ const timer=b.p.current().history;
+ a.p.addManualTime(date,5,'1022');
+ b.p.creditPractice(timer,date,975);
+ assert.equal(b.p.save(),true);
+ assert.equal(b.p.current().history,timer);
+ assert.equal(timer[date],1620975);
+ a.p.creditPractice(a.p.current().history,date,975);
+ a.p.save();b.p.save();b.p.save();
+ assert.equal(b.saved().profiles[0].history[date],1621950);
+ assert.equal(timer[date],1621950);
+});
+test('transient read errors retry, persistent errors never overwrite original data',()=>{
+ const raw=JSON.stringify(seed());
+ for(const errors of [1,Infinity]){
+  const storage=new Map([[key,raw]]);
+  let reads=0;
+  storage.get=k=>{if(++reads<=errors)throw Error('blocked');return Map.prototype.get.call(storage,k)};
+  const a=app(null,storage);
+  a.p.save();
+  assert.equal(a.p.canRecord(),errors===1);
+  if(errors===1)assert.equal(a.p.current().name,'Elly');
+  assert.equal(Map.prototype.get.call(storage,key),raw);
+ }
+});
+test('bad JSON or one invalid user leaves the original intact until valid restore',()=>{
+ const malformed=seed();malformed.profiles[1].id=malformed.profiles[0].id;
+ for(const raw of ['{',JSON.stringify(malformed)]){
+  const storage=new Map([[key,raw]]),a=app(null,storage);
+  assert.equal(a.p.save(),false);assert.equal(storage.get(key),raw);
+  a.p.restore(seed());assert.equal(a.p.canRecord(),true);assert.deepEqual(a.saved(),seed());
+ }
+});
+test('partial, invalid and oversized histories cannot silently clear a player on restore',()=>{
+ const a=app();
+ for(const h of [null,undefined,[],'broken',{'2026-02-30':1000},{'2026-10-09':86400001},{'2026-10-09':-1},{'2026-10-09':null}]){
+  const changed=seed();changed.profiles[0].history=h;
+  assert.throws(()=>a.p.restore(changed),/格式/);
+  assert.deepEqual(a.saved(),seed());
+ }
+});
+test('a storage write failure rolls back deletion and player changes',()=>{
+ const a=app();a.full();
+ assert.equal(a.p.removeProfile('pfirst01'),false);
+ assert.equal(a.p.changeActive('psecond1'),false);
+ assert.equal(a.p.current().id,'pfirst01');assert.deepEqual(a.saved(),seed());
+});
 test('old backups keep their profiles, practice records and cartoon avatars',()=>{
  const a=app();assert.deepEqual(a.saved(),seed());
 });
